@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ejsadiarin/coredraw/main/schemas/draw.v1.json",
+  "title": "coregateway draw part, version 1",
+  "description": "One owner's whiteboards, each saved whole (coregateway ADR-0008). Ids are kept on import; a board the importing owner already has is skipped.",
+  "type": "object",
+  "required": ["format", "version", "exported_at", "data"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "coregateway.draw" },
+    "version": { "const": 1 },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "source": { "type": "object", "properties": { "service": { "type": "string" } } },
+    "data": {
+      "type": "object",
+      "required": ["boards"],
+      "additionalProperties": false,
+      "properties": {
+        "boards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "snapshot", "snapshot_version", "doc"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "format": "uuid" },
+              "title": { "type": "string", "minLength": 1 },
+              "snapshot": { "type": "object", "description": "The canvas as the Draw editor saves it, in its own format." },
+              "snapshot_version": { "type": "integer", "minimum": 1, "description": "The snapshot format's version." },
+              "doc": { "type": "string", "description": "The board's side doc, in Markdown." },
+              "created_at": { "type": ["string", "null"], "format": "date-time" },
+              "updated_at": { "type": ["string", "null"], "format": "date-time" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

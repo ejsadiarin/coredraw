@@ -6,6 +6,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/google/uuid"
 )
 
 type Querier interface {
@@ -13,6 +15,12 @@ type Querier interface {
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (Board, error)
 	ListBoards(ctx context.Context, arg ListBoardsParams) ([]ListBoardsRow, error)
+	// The draw part of an export (coregateway ADR-0008). Import keeps each
+	// board's id: a board the owner already has is skipped, and an id another
+	// owner holds fails the import.
+	PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, error)
+	PartForeignBoards(ctx context.Context, arg PartForeignBoardsParams) ([]uuid.UUID, error)
+	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (Board, error)
 	SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, error)
 }

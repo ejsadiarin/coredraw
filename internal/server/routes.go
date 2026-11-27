@@ -25,6 +25,7 @@ func (s *Server) Routes() chi.Router {
 	r.Route("/api/coredraw", func(r chi.Router) {
 		r.Use(s.Verifier.Middleware)
 		r.Route("/boards", s.Boards.Mount)
+		s.Export.Mount(r)
 	})
 
 	return r

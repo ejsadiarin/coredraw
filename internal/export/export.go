@@ -117,6 +117,13 @@ func ReadPart(raw []byte) (*Data, int, error) {
 	return &data, top.Version, nil
 }
 
+// DeriveID is the id a board copied from another account gets in the
+// owner's: a name-based UUID (version 5) of the original id in the owner's
+// namespace, derived as every service derives it (coregateway ADR-0008).
+func DeriveID(owner, id uuid.UUID) uuid.UUID {
+	return uuid.NewSHA1(owner, id[:])
+}
+
 // Check refuses boards with a missing or repeated id, no title, or a
 // snapshot that isn't a JSON object.
 func Check(boards []Board) []Problem {

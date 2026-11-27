@@ -1,12 +1,15 @@
 -- The draw part of an export (coregateway ADR-0008). Import keeps each
--- board's id: a board the owner already has is skipped, and an id another
--- owner holds fails the import.
+-- board's id, or gives every board one derived from the owner when the file
+-- is another account's: a board the owner already has is skipped.
 
 -- name: PartBoards :many
 SELECT * FROM boards WHERE user_id = $1 ORDER BY created_at, id;
 
 -- name: PartForeignBoards :many
 SELECT id FROM boards WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND user_id <> sqlc.arg(user_id)::uuid;
+
+-- name: PartOwnBoards :many
+SELECT id FROM boards WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND user_id = sqlc.arg(user_id)::uuid;
 
 -- name: PartImportBoard :execrows
 INSERT INTO boards (id, user_id, title, snapshot, snapshot_version, doc_md, created_at, updated_at)

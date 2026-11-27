@@ -16,11 +16,12 @@ type Querier interface {
 	GetBoard(ctx context.Context, arg GetBoardParams) (Board, error)
 	ListBoards(ctx context.Context, arg ListBoardsParams) ([]ListBoardsRow, error)
 	// The draw part of an export (coregateway ADR-0008). Import keeps each
-	// board's id: a board the owner already has is skipped, and an id another
-	// owner holds fails the import.
+	// board's id, or gives every board one derived from the owner when the file
+	// is another account's: a board the owner already has is skipped.
 	PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, error)
 	PartForeignBoards(ctx context.Context, arg PartForeignBoardsParams) ([]uuid.UUID, error)
 	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
+	PartOwnBoards(ctx context.Context, arg PartOwnBoardsParams) ([]uuid.UUID, error)
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (Board, error)
 	SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, error)
 }

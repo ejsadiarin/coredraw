@@ -36,8 +36,9 @@ func (s *PartStore) Export(ctx context.Context, owner uuid.UUID) (export.Data, e
 	return data, nil
 }
 
-// Import keeps every board's id: one the owner has is skipped, one another
-// owner holds fails the import (coregateway ADR-0008).
+// Import keeps every board's id, unless the file is another account's:
+// then every board gets the id export.DeriveID gives it for this owner (see
+// adopt). A board the owner has is skipped (coregateway ADR-0008).
 func (s *PartStore) Import(ctx context.Context, owner uuid.UUID, boards []export.Board, dryRun bool) (export.Count, []export.Problem, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -46,10 +47,15 @@ func (s *PartStore) Import(ctx context.Context, owner uuid.UUID, boards []export
 	defer tx.Rollback(ctx)
 	q := dbgen.New(tx)
 
+	if boards, err = adopt(ctx, q, owner, boards); err != nil {
+		return export.Count{}, nil, err
+	}
 	ids := make([]uuid.UUID, 0, len(boards))
 	for _, b := range boards {
 		ids = append(ids, b.ID)
 	}
+	// After adopt only a derived id could be another owner's, which no real
+	// file reaches.
 	foreign, err := q.PartForeignBoards(ctx, dbgen.PartForeignBoardsParams{Ids: ids, UserID: owner})
 	if err != nil {
 		return export.Count{}, nil, err
@@ -86,6 +92,41 @@ func (s *PartStore) Import(ctx context.Context, owner uuid.UUID, boards []export
 		return c, nil, nil
 	}
 	return c, nil, tx.Commit(ctx)
+}
+
+// adopt decides whether the boards are a copy of another account's and, if
+// so, gives each the id derived for this owner. They are a copy when any id
+// is held by another account, or when the owner already holds any derived
+// id (an earlier copy). Otherwise the ids are kept, so restoring into the
+// same account is unchanged.
+func adopt(ctx context.Context, q *dbgen.Queries, owner uuid.UUID, boards []export.Board) ([]export.Board, error) {
+	if len(boards) == 0 {
+		return boards, nil
+	}
+	ids := make([]uuid.UUID, len(boards))
+	derived := make([]uuid.UUID, len(boards))
+	for i, b := range boards {
+		ids[i], derived[i] = b.ID, export.DeriveID(owner, b.ID)
+	}
+	foreign, err := q.PartForeignBoards(ctx, dbgen.PartForeignBoardsParams{Ids: ids, UserID: owner})
+	if err != nil {
+		return nil, err
+	}
+	if len(foreign) == 0 {
+		copied, err := q.PartOwnBoards(ctx, dbgen.PartOwnBoardsParams{Ids: derived, UserID: owner})
+		if err != nil {
+			return nil, err
+		}
+		if len(copied) == 0 {
+			return boards, nil
+		}
+	}
+	out := make([]export.Board, len(boards))
+	for i, b := range boards {
+		b.ID = derived[i]
+		out[i] = b
+	}
+	return out, nil
 }
 
 func stamp(t pgtype.Timestamptz) *time.Time {

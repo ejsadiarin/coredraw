@@ -18,8 +18,8 @@ SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created
 `
 
 // The draw part of an export (coregateway ADR-0008). Import keeps each
-// board's id: a board the owner already has is skipped, and an id another
-// owner holds fails the import.
+// board's id, or gives every board one derived from the owner when the file
+// is another account's: a board the owner already has is skipped.
 func (q *Queries) PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, error) {
 	rows, err := q.db.Query(ctx, partBoards, userID)
 	if err != nil {
@@ -113,4 +113,33 @@ func (q *Queries) PartImportBoard(ctx context.Context, arg PartImportBoardParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const partOwnBoards = `-- name: PartOwnBoards :many
+SELECT id FROM boards WHERE id = ANY($1::uuid[]) AND user_id = $2::uuid
+`
+
+type PartOwnBoardsParams struct {
+	Ids    []uuid.UUID `json:"ids"`
+	UserID uuid.UUID   `json:"user_id"`
+}
+
+func (q *Queries) PartOwnBoards(ctx context.Context, arg PartOwnBoardsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, partOwnBoards, arg.Ids, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

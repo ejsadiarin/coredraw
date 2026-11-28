@@ -124,8 +124,8 @@ func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID,
 		}
 		// No row matched: either the board is missing for this user, or
 		// the revision is stale. Disambiguate with a read.
-		if _, getErr := s.q.GetBoard(ctx, dbgen.GetBoardParams{ID: id, UserID: userID}); getErr != nil {
-			return board.Board{}, board.ErrNotFound
+		if _, getErr := s.GetBoard(ctx, userID, id); getErr != nil {
+			return board.Board{}, getErr
 		}
 		return board.Board{}, board.ErrRevisionConflict
 	}

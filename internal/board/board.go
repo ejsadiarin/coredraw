@@ -20,6 +20,10 @@ var ErrNotFound = errors.New("board not found")
 // ErrRevisionConflict is returned when a save carries a stale revision.
 var ErrRevisionConflict = errors.New("stale board revision")
 
+// ErrIDTaken is returned when a create's id belongs to another user. The
+// response must reveal nothing about that board.
+var ErrIDTaken = errors.New("board id taken")
+
 // Board is a diagram canvas plus its side doc: the unit coredraw saves
 // and syncs.
 type Board struct {
@@ -31,6 +35,11 @@ type Board struct {
 	Revision        int64           `json:"revision"`
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
+	// TitleEditedAt and DocEditedAt are when the stored title and doc were
+	// edited, by the editing device's clock capped at coredraw's now. A
+	// write applies each only when its edit time is no older (ADR-0001).
+	TitleEditedAt time.Time `json:"title_edited_at"`
+	DocEditedAt   time.Time `json:"doc_edited_at"`
 }
 
 // BoardSummary is the list-view shape: identity and freshness, no payload.
@@ -54,12 +63,21 @@ func summarize(b Board) BoardSummary {
 
 // Store is the persistence seam for boards. Every method is implicitly
 // scoped to the given user.
+//
+// editedAt is the write's device time; nil means now, and a later one is
+// capped at now. The title and doc apply only when editedAt is at or after
+// their stored edit time; the snapshot is guarded by revision alone.
 type Store interface {
-	CreateBoard(ctx context.Context, userID uuid.UUID, title string) (Board, error)
+	// CreateBoard inserts a board under id. When the user already holds id
+	// it returns that board unchanged with created false; when another
+	// user does it returns ErrIDTaken.
+	CreateBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (b Board, created bool, err error)
 	ListBoards(ctx context.Context, userID uuid.UUID, limit, offset int) ([]Board, error)
 	GetBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID) (Board, error)
-	SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64) (Board, error)
-	RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string) (Board, error)
+	SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time) (Board, error)
+	// RenameBoard returns the board unchanged when its title was edited
+	// after editedAt.
+	RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, error)
 	DeleteBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID) error
 }
 
@@ -107,7 +125,11 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 type createRequest struct {
-	Title string `json:"title"`
+	// ID is the web's id for the board (coregateway ADR-0009); absent, one
+	// is picked here.
+	ID       *string    `json:"id"`
+	Title    string     `json:"title"`
+	EditedAt *time.Time `json:"edited_at"`
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -124,12 +146,29 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "title is required")
 		return
 	}
-	b, err := h.Store.CreateBoard(r.Context(), userID, req.Title)
+	id := uuid.New()
+	if req.ID != nil {
+		parsed, err := uuid.Parse(*req.ID)
+		if err != nil || parsed == uuid.Nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "id must be a non-nil UUID")
+			return
+		}
+		id = parsed
+	}
+	b, created, err := h.Store.CreateBoard(r.Context(), userID, id, req.Title, req.EditedAt)
 	if err != nil {
+		if errors.Is(err, ErrIDTaken) {
+			helper.RespondErrorJSON(w, http.StatusConflict, "id already in use")
+			return
+		}
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to create board")
 		return
 	}
-	helper.RespondJSON(w, http.StatusCreated, b)
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusOK
+	}
+	helper.RespondJSON(w, status, b)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +197,7 @@ type saveRequest struct {
 	SnapshotVersion int32           `json:"snapshot_version"`
 	Doc             string          `json:"doc"`
 	Revision        int64           `json:"revision"`
+	EditedAt        *time.Time      `json:"edited_at"`
 }
 
 func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +214,7 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	b, err := h.Store.SaveBoard(r.Context(), userID, id, req.Snapshot, req.SnapshotVersion, req.Doc, req.Revision)
+	b, err := h.Store.SaveBoard(r.Context(), userID, id, req.Snapshot, req.SnapshotVersion, req.Doc, req.Revision, req.EditedAt)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -190,7 +230,8 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 }
 
 type renameRequest struct {
-	Title string `json:"title"`
+	Title    string     `json:"title"`
+	EditedAt *time.Time `json:"edited_at"`
 }
 
 func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +252,7 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "title is required")
 		return
 	}
-	b, err := h.Store.RenameBoard(r.Context(), userID, id, req.Title)
+	b, err := h.Store.RenameBoard(r.Context(), userID, id, req.Title, req.EditedAt)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			helper.RespondErrorJSON(w, http.StatusNotFound, "board not found")

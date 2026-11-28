@@ -17,16 +17,16 @@ import (
 )
 
 type stubStore struct {
-	create func(ctx context.Context, userID uuid.UUID, title string) (Board, error)
+	create func(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, bool, error)
 	list   func(ctx context.Context, userID uuid.UUID, limit, offset int) ([]Board, error)
 	get    func(ctx context.Context, userID uuid.UUID, id uuid.UUID) (Board, error)
-	save   func(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64) (Board, error)
-	rename func(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string) (Board, error)
+	save   func(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time) (Board, error)
+	rename func(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, error)
 	del    func(ctx context.Context, userID uuid.UUID, id uuid.UUID) error
 }
 
-func (s *stubStore) CreateBoard(ctx context.Context, userID uuid.UUID, title string) (Board, error) {
-	return s.create(ctx, userID, title)
+func (s *stubStore) CreateBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, bool, error) {
+	return s.create(ctx, userID, id, title, editedAt)
 }
 
 func (s *stubStore) ListBoards(ctx context.Context, userID uuid.UUID, limit, offset int) ([]Board, error) {
@@ -37,12 +37,12 @@ func (s *stubStore) GetBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID
 	return s.get(ctx, userID, id)
 }
 
-func (s *stubStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64) (Board, error) {
-	return s.save(ctx, userID, id, snapshot, version, doc, revision)
+func (s *stubStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time) (Board, error) {
+	return s.save(ctx, userID, id, snapshot, version, doc, revision, editedAt)
 }
 
-func (s *stubStore) RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string) (Board, error) {
-	return s.rename(ctx, userID, id, title)
+func (s *stubStore) RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, error) {
+	return s.rename(ctx, userID, id, title, editedAt)
 }
 
 func (s *stubStore) DeleteBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID) error {
@@ -99,14 +99,20 @@ func TestCreateBoard(t *testing.T) {
 	userID := uuid.New()
 	b := testBoard(userID)
 	store := &stubStore{
-		create: func(_ context.Context, gotUser uuid.UUID, title string) (Board, error) {
+		create: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, bool, error) {
 			if gotUser != userID {
 				t.Errorf("user = %v, want %v", gotUser, userID)
 			}
 			if title != "payments" {
 				t.Errorf("title = %q", title)
 			}
-			return b, nil
+			if id == uuid.Nil {
+				t.Errorf("id is nil, want one picked for a create without id")
+			}
+			if editedAt != nil {
+				t.Errorf("editedAt = %v, want nil when absent", editedAt)
+			}
+			return b, true, nil
 		},
 	}
 	rec := doRequest(t, testRouter(store, &userID), http.MethodPost, "/", `{"title":"payments"}`)
@@ -126,9 +132,9 @@ func TestCreateBoardEmptyTitleRejected(t *testing.T) {
 	userID := uuid.New()
 	called := false
 	store := &stubStore{
-		create: func(context.Context, uuid.UUID, string) (Board, error) {
+		create: func(context.Context, uuid.UUID, uuid.UUID, string, *time.Time) (Board, bool, error) {
 			called = true
-			return Board{}, nil
+			return Board{}, true, nil
 		},
 	}
 	rec := doRequest(t, testRouter(store, &userID), http.MethodPost, "/", `{"title":""}`)
@@ -212,7 +218,7 @@ func TestSaveBoardRevisionGuard(t *testing.T) {
 	updated := b
 	updated.Revision = 4
 	store := &stubStore{
-		save: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64) (Board, error) {
+		save: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, _ *time.Time) (Board, error) {
 			if gotUser != userID || id != b.ID {
 				return Board{}, ErrNotFound
 			}
@@ -269,7 +275,7 @@ func TestSnapshotVersionTwoRoundTripsOpaquely(t *testing.T) {
 			}
 			return stored, nil
 		},
-		save: func(_ context.Context, gotUser, gotID uuid.UUID, snapshot []byte, version int32, doc string, revision int64) (Board, error) {
+		save: func(_ context.Context, gotUser, gotID uuid.UUID, snapshot []byte, version int32, doc string, revision int64, _ *time.Time) (Board, error) {
 			if gotUser != userID || gotID != id {
 				return Board{}, ErrNotFound
 			}
@@ -321,7 +327,7 @@ func TestRenameBoard(t *testing.T) {
 	renamed := b
 	renamed.Title = "ledger"
 	store := &stubStore{
-		rename: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, title string) (Board, error) {
+		rename: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, title string, _ *time.Time) (Board, error) {
 			if gotUser != userID || id != b.ID {
 				return Board{}, ErrNotFound
 			}
@@ -387,5 +393,138 @@ func TestBoardEndpointsRequireIdentity(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s: status = %d, want 401", tc.method, tc.path, rec.Code)
 		}
+	}
+}
+
+// A create carrying the web's id passes it through; a resend the owner
+// already holds is 200 with that board; another owner's id is a bare 409.
+func TestCreateBoardWithID(t *testing.T) {
+	userID := uuid.New()
+	want := uuid.New()
+	held := uuid.New()
+	taken := uuid.New()
+	editedAt := time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)
+	store := &stubStore{
+		create: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, title string, gotEdited *time.Time) (Board, bool, error) {
+			if gotUser != userID {
+				t.Errorf("user = %v, want %v", gotUser, userID)
+			}
+			switch id {
+			case want:
+				if gotEdited == nil || !gotEdited.Equal(editedAt) {
+					t.Errorf("editedAt = %v, want %v", gotEdited, editedAt)
+				}
+				return Board{ID: id, Title: title, Revision: 1}, true, nil
+			case held:
+				return Board{ID: id, Title: "original", Revision: 7}, false, nil
+			case taken:
+				return Board{}, false, ErrIDTaken
+			}
+			t.Errorf("unexpected id %v", id)
+			return Board{}, false, nil
+		},
+	}
+	r := testRouter(store, &userID)
+
+	rec := doRequest(t, r, http.MethodPost, "/", `{"id":"`+want.String()+`","title":"payments","edited_at":"2026-11-01T09:30:00Z"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("new id: status = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	var got Board
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.ID != want {
+		t.Errorf("id = %v, want %v", got.ID, want)
+	}
+
+	rec = doRequest(t, r, http.MethodPost, "/", `{"id":"`+held.String()+`","title":"resent"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resend: status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Title != "original" || got.Revision != 7 {
+		t.Errorf("resend = %+v, want the held board unchanged", got)
+	}
+
+	rec = doRequest(t, r, http.MethodPost, "/", `{"id":"`+taken.String()+`","title":"x"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("taken: status = %d, want 409", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), taken.String()) || strings.Contains(rec.Body.String(), "title") {
+		t.Errorf("409 body reveals something: %s", rec.Body.String())
+	}
+}
+
+func TestCreateBoardRejectsBadIDAndEditedAt(t *testing.T) {
+	userID := uuid.New()
+	store := &stubStore{
+		create: func(context.Context, uuid.UUID, uuid.UUID, string, *time.Time) (Board, bool, error) {
+			t.Errorf("store called for a bad request")
+			return Board{}, true, nil
+		},
+	}
+	r := testRouter(store, &userID)
+	for _, body := range []string{
+		`{"id":"not-a-uuid","title":"x"}`,
+		`{"id":"","title":"x"}`,
+		`{"id":"00000000-0000-0000-0000-000000000000","title":"x"}`,
+		`{"title":"x","edited_at":"yesterday"}`,
+	} {
+		if rec := doRequest(t, r, http.MethodPost, "/", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", body, rec.Code)
+		}
+	}
+}
+
+// Save and rename pass the write's device time through (nil when absent),
+// and refuse one that isn't RFC 3339.
+func TestSaveAndRenamePassEditedAt(t *testing.T) {
+	userID := uuid.New()
+	id := uuid.New()
+	editedAt := time.Date(2026, 11, 1, 9, 30, 0, 0, time.FixedZone("PHT", 8*3600))
+	var gotSave, gotRename *time.Time
+	store := &stubStore{
+		save: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ []byte, _ int32, _ string, _ int64, e *time.Time) (Board, error) {
+			gotSave = e
+			return Board{ID: id}, nil
+		},
+		rename: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ string, e *time.Time) (Board, error) {
+			gotRename = e
+			return Board{ID: id}, nil
+		},
+	}
+	r := testRouter(store, &userID)
+
+	rec := doRequest(t, r, http.MethodPut, "/"+id.String(),
+		`{"snapshot":{},"snapshot_version":2,"doc":"# x","revision":1,"edited_at":"2026-11-01T09:30:00+08:00"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save: status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotSave == nil || !gotSave.Equal(editedAt) {
+		t.Errorf("save editedAt = %v, want %v", gotSave, editedAt)
+	}
+	rec = doRequest(t, r, http.MethodPatch, "/"+id.String(), `{"title":"t","edited_at":"2026-11-01T09:30:00+08:00"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename: status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotRename == nil || !gotRename.Equal(editedAt) {
+		t.Errorf("rename editedAt = %v, want %v", gotRename, editedAt)
+	}
+
+	gotSave, gotRename = &editedAt, &editedAt
+	doRequest(t, r, http.MethodPut, "/"+id.String(), `{"snapshot":{},"snapshot_version":2,"doc":"","revision":1}`)
+	doRequest(t, r, http.MethodPatch, "/"+id.String(), `{"title":"t"}`)
+	if gotSave != nil || gotRename != nil {
+		t.Errorf("absent edited_at passed as %v/%v, want nil", gotSave, gotRename)
+	}
+
+	if rec := doRequest(t, r, http.MethodPut, "/"+id.String(), `{"snapshot":{},"doc":"","revision":1,"edited_at":"soon"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad save edited_at: status = %d, want 400", rec.Code)
+	}
+	if rec := doRequest(t, r, http.MethodPatch, "/"+id.String(), `{"title":"t","edited_at":"soon"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad rename edited_at: status = %d, want 400", rec.Code)
 	}
 }

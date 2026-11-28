@@ -32,6 +32,18 @@ Content-Type: application/json
   "title": "payments"
 }
 
+### Create board with the web's id — a resend is 200 with the board, another owner's id is 409
+
+POST {{baseUrl}}/api/coredraw/boards
+Authorization: Bearer {{jwt}}
+Content-Type: application/json
+
+{
+  "id": "7d1e2c3a-4b5f-4e6d-8a9b-0c1d2e3f4a5b",
+  "title": "payments",
+  "edited_at": "2026-11-01T09:30:00+08:00"
+}
+
 ### Get board (replace :id)
 
 GET {{baseUrl}}/api/coredraw/boards/:id

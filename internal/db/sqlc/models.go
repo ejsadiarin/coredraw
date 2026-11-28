@@ -19,4 +19,6 @@ type Board struct {
 	Revision        int64              `json:"revision"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	TitleEditedAt   pgtype.Timestamptz `json:"title_edited_at"`
+	DocEditedAt     pgtype.Timestamptz `json:"doc_edited_at"`
 }

@@ -14,7 +14,7 @@ import (
 
 const partBoards = `-- name: PartBoards :many
 
-SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at FROM boards WHERE user_id = $1 ORDER BY created_at, id
+SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at FROM boards WHERE user_id = $1 ORDER BY created_at, id
 `
 
 // The draw part of an export (coregateway ADR-0008). Import keeps each
@@ -39,6 +39,8 @@ func (q *Queries) PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, er
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.TitleEditedAt,
+			&i.DocEditedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -80,10 +82,13 @@ func (q *Queries) PartForeignBoards(ctx context.Context, arg PartForeignBoardsPa
 }
 
 const partImportBoard = `-- name: PartImportBoard :execrows
-INSERT INTO boards (id, user_id, title, snapshot, snapshot_version, doc_md, created_at, updated_at)
+INSERT INTO boards (id, user_id, title, snapshot, snapshot_version, doc_md, created_at, updated_at,
+                    title_edited_at, doc_edited_at)
 VALUES ($1, $2, $3, $4::jsonb, $5,
         $6, COALESCE($7::timestamptz, now()),
-        COALESCE($8::timestamptz, now()))
+        COALESCE($8::timestamptz, now()),
+        LEAST(COALESCE($8::timestamptz, now()), now()),
+        LEAST(COALESCE($8::timestamptz, now()), now()))
 ON CONFLICT (id) DO NOTHING
 `
 
@@ -98,6 +103,8 @@ type PartImportBoardParams struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 }
 
+// An imported board's title and doc were last edited when it was last
+// updated, capped at now.
 func (q *Queries) PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error) {
 	result, err := q.db.Exec(ctx, partImportBoard,
 		arg.ID,

@@ -74,6 +74,13 @@ Every `/api/coredraw` route needs a gateway-minted internal token (audience
 | PATCH | `/api/coredraw/boards/{id}` | Rename a board |
 | DELETE | `/api/coredraw/boards/{id}` | Delete a board |
 
+A create may carry the web's `id` (a UUID): resending one you hold returns
+that board (200), and another user's is a plain 409. A create, save or rename
+may carry `edited_at` (RFC 3339, capped at now, absent means now): the title
+and doc each apply only when it is at or after their stored edit time; the
+snapshot is guarded by `revision` alone (409 when stale). See
+[ADR-0001](docs/adr/0001-offline-saves-merge-per-element.md).
+
 Example requests: `coredraw-api.http`.
 
 ## Development

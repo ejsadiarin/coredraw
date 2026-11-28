@@ -13,19 +13,35 @@ import (
 )
 
 const createBoard = `-- name: CreateBoard :one
-INSERT INTO boards (id, user_id, title)
-VALUES ($1, $2, $3)
-RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at
+
+INSERT INTO boards (id, user_id, title, title_edited_at, doc_edited_at)
+VALUES ($1, $2, $3,
+        LEAST(COALESCE($4::timestamptz, now()), now()),
+        LEAST(COALESCE($4::timestamptz, now()), now()))
+ON CONFLICT (id) DO NOTHING
+RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
 `
 
 type CreateBoardParams struct {
-	ID     uuid.UUID `json:"id"`
-	UserID uuid.UUID `json:"user_id"`
-	Title  string    `json:"title"`
+	ID       uuid.UUID          `json:"id"`
+	UserID   uuid.UUID          `json:"user_id"`
+	Title    string             `json:"title"`
+	EditedAt pgtype.Timestamptz `json:"edited_at"`
 }
 
+// Edit times: a write's device time, now when absent, capped at now:
+// LEAST(COALESCE(sqlc.narg(edited_at)::timestamptz, now()), now()).
+// The title and doc apply only when it is at or after their stored edit
+// time (ADR-0001).
+// No row means the id is taken; the caller reads it back scoped to the
+// owner to tell a resend from another owner's board.
 func (q *Queries) CreateBoard(ctx context.Context, arg CreateBoardParams) (Board, error) {
-	row := q.db.QueryRow(ctx, createBoard, arg.ID, arg.UserID, arg.Title)
+	row := q.db.QueryRow(ctx, createBoard,
+		arg.ID,
+		arg.UserID,
+		arg.Title,
+		arg.EditedAt,
+	)
 	var i Board
 	err := row.Scan(
 		&i.ID,
@@ -37,6 +53,8 @@ func (q *Queries) CreateBoard(ctx context.Context, arg CreateBoardParams) (Board
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TitleEditedAt,
+		&i.DocEditedAt,
 	)
 	return i, err
 }
@@ -60,7 +78,7 @@ func (q *Queries) DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64
 }
 
 const getBoard = `-- name: GetBoard :one
-SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at
+SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
 FROM boards
 WHERE id = $1 AND user_id = $2
 `
@@ -83,6 +101,8 @@ func (q *Queries) GetBoard(ctx context.Context, arg GetBoardParams) (Board, erro
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TitleEditedAt,
+		&i.DocEditedAt,
 	)
 	return i, err
 }
@@ -137,19 +157,29 @@ func (q *Queries) ListBoards(ctx context.Context, arg ListBoardsParams) ([]ListB
 
 const renameBoard = `-- name: RenameBoard :one
 UPDATE boards
-SET title = $3, updated_at = now()
-WHERE id = $1 AND user_id = $2
-RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at
+SET title = $1,
+    title_edited_at = LEAST(COALESCE($2::timestamptz, now()), now()),
+    updated_at = now()
+WHERE id = $3 AND user_id = $4
+  AND title_edited_at <= LEAST(COALESCE($2::timestamptz, now()), now())
+RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
 `
 
 type RenameBoardParams struct {
-	ID     uuid.UUID `json:"id"`
-	UserID uuid.UUID `json:"user_id"`
-	Title  string    `json:"title"`
+	Title    string             `json:"title"`
+	EditedAt pgtype.Timestamptz `json:"edited_at"`
+	ID       uuid.UUID          `json:"id"`
+	UserID   uuid.UUID          `json:"user_id"`
 }
 
+// No row means missing, or a title edited after this one.
 func (q *Queries) RenameBoard(ctx context.Context, arg RenameBoardParams) (Board, error) {
-	row := q.db.QueryRow(ctx, renameBoard, arg.ID, arg.UserID, arg.Title)
+	row := q.db.QueryRow(ctx, renameBoard,
+		arg.Title,
+		arg.EditedAt,
+		arg.ID,
+		arg.UserID,
+	)
 	var i Board
 	err := row.Scan(
 		&i.ID,
@@ -161,37 +191,44 @@ func (q *Queries) RenameBoard(ctx context.Context, arg RenameBoardParams) (Board
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TitleEditedAt,
+		&i.DocEditedAt,
 	)
 	return i, err
 }
 
 const saveBoard = `-- name: SaveBoard :one
 UPDATE boards
-SET snapshot = $3::jsonb,
-    snapshot_version = $4,
-    doc_md = $5,
+SET snapshot = $1::jsonb,
+    snapshot_version = $2,
+    doc_md = CASE WHEN LEAST(COALESCE($3::timestamptz, now()), now()) >= doc_edited_at
+                  THEN $4 ELSE doc_md END,
+    doc_edited_at = GREATEST(doc_edited_at, LEAST(COALESCE($3::timestamptz, now()), now())),
     revision = revision + 1,
     updated_at = now()
-WHERE id = $1 AND user_id = $2 AND revision = $6
-RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at
+WHERE id = $5 AND user_id = $6 AND revision = $7
+RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
 `
 
 type SaveBoardParams struct {
-	ID              uuid.UUID `json:"id"`
-	UserID          uuid.UUID `json:"user_id"`
-	Column3         []byte    `json:"column_3"`
-	SnapshotVersion int32     `json:"snapshot_version"`
-	DocMd           string    `json:"doc_md"`
-	Revision        int64     `json:"revision"`
+	Snapshot        []byte             `json:"snapshot"`
+	SnapshotVersion int32              `json:"snapshot_version"`
+	EditedAt        pgtype.Timestamptz `json:"edited_at"`
+	DocMd           string             `json:"doc_md"`
+	ID              uuid.UUID          `json:"id"`
+	UserID          uuid.UUID          `json:"user_id"`
+	Revision        int64              `json:"revision"`
 }
 
+// The snapshot is guarded by revision alone; the doc also by its edit time.
 func (q *Queries) SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, error) {
 	row := q.db.QueryRow(ctx, saveBoard,
+		arg.Snapshot,
+		arg.SnapshotVersion,
+		arg.EditedAt,
+		arg.DocMd,
 		arg.ID,
 		arg.UserID,
-		arg.Column3,
-		arg.SnapshotVersion,
-		arg.DocMd,
 		arg.Revision,
 	)
 	var i Board
@@ -205,6 +242,8 @@ func (q *Queries) SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, er
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TitleEditedAt,
+		&i.DocEditedAt,
 	)
 	return i, err
 }

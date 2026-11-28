@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/ejsadiarin/coredraw/internal/board"
 	dbgen "github.com/ejsadiarin/coredraw/internal/db/sqlc"
@@ -36,19 +38,41 @@ func toBoard(m dbgen.Board) board.Board {
 		Revision:        m.Revision,
 		CreatedAt:       m.CreatedAt.Time,
 		UpdatedAt:       m.UpdatedAt.Time,
+		TitleEditedAt:   m.TitleEditedAt.Time,
+		DocEditedAt:     m.DocEditedAt.Time,
 	}
 }
 
-func (s *PgStore) CreateBoard(ctx context.Context, userID uuid.UUID, title string) (board.Board, error) {
-	row, err := s.q.CreateBoard(ctx, dbgen.CreateBoardParams{
-		ID:     uuid.New(),
-		UserID: userID,
-		Title:  title,
-	})
-	if err != nil {
-		return board.Board{}, err
+// editedAt is NULL when absent; the queries read NULL as now and cap the
+// rest at now.
+func editedAt(t *time.Time) pgtype.Timestamptz {
+	if t == nil {
+		return pgtype.Timestamptz{}
 	}
-	return toBoard(row), nil
+	return pgtype.Timestamptz{Time: *t, Valid: true}
+}
+
+// CreateBoard inserts with ON CONFLICT DO NOTHING, so concurrent resends
+// can't fail on the key; when the id was taken it reads the board back
+// scoped to the owner, and finding none means another owner holds it.
+func (s *PgStore) CreateBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, at *time.Time) (board.Board, bool, error) {
+	row, err := s.q.CreateBoard(ctx, dbgen.CreateBoardParams{
+		ID:       id,
+		UserID:   userID,
+		Title:    title,
+		EditedAt: editedAt(at),
+	})
+	if err == nil {
+		return toBoard(row), true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return board.Board{}, false, err
+	}
+	held, err := s.GetBoard(ctx, userID, id)
+	if errors.Is(err, board.ErrNotFound) {
+		return board.Board{}, false, board.ErrIDTaken
+	}
+	return held, false, err
 }
 
 func (s *PgStore) ListBoards(ctx context.Context, userID uuid.UUID, limit, offset int) ([]board.Board, error) {
@@ -84,14 +108,15 @@ func (s *PgStore) GetBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID) 
 	return toBoard(row), nil
 }
 
-func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64) (board.Board, error) {
+func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, at *time.Time) (board.Board, error) {
 	row, err := s.q.SaveBoard(ctx, dbgen.SaveBoardParams{
 		ID:              id,
 		UserID:          userID,
-		Column3:         snapshot, // $3::jsonb: the snapshot payload (sqlc cannot name cast params)
+		Snapshot:        snapshot,
 		SnapshotVersion: version,
 		DocMd:           doc,
 		Revision:        revision,
+		EditedAt:        editedAt(at),
 	})
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -107,11 +132,13 @@ func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID,
 	return toBoard(row), nil
 }
 
-func (s *PgStore) RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string) (board.Board, error) {
-	row, err := s.q.RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, UserID: userID, Title: title})
+// RenameBoard matches no row when the board is missing or its title was
+// edited later; a read tells which, and the later title stands.
+func (s *PgStore) RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, at *time.Time) (board.Board, error) {
+	row, err := s.q.RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, UserID: userID, Title: title, EditedAt: editedAt(at)})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return board.Board{}, board.ErrNotFound
+			return s.GetBoard(ctx, userID, id)
 		}
 		return board.Board{}, err
 	}

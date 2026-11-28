@@ -28,11 +28,11 @@ func TestPartStoreRoundTrip_Integration(t *testing.T) {
 	store := testStore(t)
 	source, target, fresh := uuid.New(), uuid.New(), uuid.New()
 
-	b, err := store.CreateBoard(ctx, source, "network")
+	b, _, err := store.CreateBoard(ctx, source, uuid.New(), "network", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SaveBoard(ctx, source, b.ID, json.RawMessage(`{"store":{"shape":1}}`), 2, "# notes", b.Revision); err != nil {
+	if _, err := store.SaveBoard(ctx, source, b.ID, json.RawMessage(`{"store":{"shape":1}}`), 2, "# notes", b.Revision, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := s.Export(ctx, source)
@@ -60,6 +60,12 @@ func TestPartStoreRoundTrip_Integration(t *testing.T) {
 	}
 	same(target, export.DeriveID(target, b.ID))
 	same(source, b.ID)
+	// A copied board's title and doc were last edited when it was updated.
+	if got, err := store.GetBoard(ctx, target, export.DeriveID(target, b.ID)); err != nil {
+		t.Fatal(err)
+	} else if want := data.Boards[0].UpdatedAt; want == nil || !got.TitleEditedAt.Equal(*want) || !got.DocEditedAt.Equal(*want) {
+		t.Errorf("edit times = %v/%v, want the board's updated_at %v", got.TitleEditedAt, got.DocEditedAt, want)
+	}
 
 	if err := store.DeleteBoard(ctx, source, b.ID); err != nil {
 		t.Fatal(err)

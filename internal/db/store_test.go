@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -98,7 +99,7 @@ func TestPgStoreBoardRoundTrip_Integration(t *testing.T) {
 	store := testStore(t)
 	userID := uuid.New()
 
-	created, err := store.CreateBoard(ctx, userID, "payments")
+	created, _, err := store.CreateBoard(ctx, userID, uuid.New(), "payments", nil)
 	if err != nil {
 		t.Fatalf("CreateBoard: %v", err)
 	}
@@ -127,13 +128,13 @@ func TestPgStoreSaveRevisionGuard_Integration(t *testing.T) {
 	store := testStore(t)
 	userID := uuid.New()
 
-	created, err := store.CreateBoard(ctx, userID, "ledger")
+	created, _, err := store.CreateBoard(ctx, userID, uuid.New(), "ledger", nil)
 	if err != nil {
 		t.Fatalf("CreateBoard: %v", err)
 	}
 
 	snap := json.RawMessage(`{"store":{"v":2}}`)
-	updated, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# v2", created.Revision)
+	updated, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# v2", created.Revision, nil)
 	if err != nil {
 		t.Fatalf("SaveBoard: %v", err)
 	}
@@ -151,15 +152,15 @@ func TestPgStoreSaveRevisionGuard_Integration(t *testing.T) {
 		t.Errorf("payload not persisted: %s/%s/%d", updated.Snapshot, updated.Doc, updated.SnapshotVersion)
 	}
 
-	if _, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# stale", created.Revision); err != board.ErrRevisionConflict {
+	if _, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# stale", created.Revision, nil); err != board.ErrRevisionConflict {
 		t.Errorf("stale save: err = %v, want ErrRevisionConflict", err)
 	}
 
-	if _, err := store.SaveBoard(ctx, userID, uuid.New(), snap, 2, "", 1); err != board.ErrNotFound {
+	if _, err := store.SaveBoard(ctx, userID, uuid.New(), snap, 2, "", 1, nil); err != board.ErrNotFound {
 		t.Errorf("missing save: err = %v, want ErrNotFound", err)
 	}
 
-	if _, err := store.SaveBoard(ctx, uuid.New(), created.ID, snap, 2, "", updated.Revision); err != board.ErrNotFound {
+	if _, err := store.SaveBoard(ctx, uuid.New(), created.ID, snap, 2, "", updated.Revision, nil); err != board.ErrNotFound {
 		t.Errorf("other-user save: err = %v, want ErrNotFound (indistinguishable from missing)", err)
 	}
 }
@@ -173,11 +174,11 @@ func TestPgStoreListRenameDelete_Integration(t *testing.T) {
 	userID := uuid.New()
 	otherID := uuid.New()
 
-	first, err := store.CreateBoard(ctx, userID, "first")
+	first, _, err := store.CreateBoard(ctx, userID, uuid.New(), "first", nil)
 	if err != nil {
 		t.Fatalf("CreateBoard: %v", err)
 	}
-	if _, err := store.CreateBoard(ctx, otherID, "other"); err != nil {
+	if _, _, err := store.CreateBoard(ctx, otherID, uuid.New(), "other", nil); err != nil {
 		t.Fatalf("CreateBoard: %v", err)
 	}
 
@@ -189,7 +190,7 @@ func TestPgStoreListRenameDelete_Integration(t *testing.T) {
 		t.Errorf("list scoped = %d boards, want only the caller's one", len(boards))
 	}
 
-	renamed, err := store.RenameBoard(ctx, userID, first.ID, "renamed")
+	renamed, err := store.RenameBoard(ctx, userID, first.ID, "renamed", nil)
 	if err != nil {
 		t.Fatalf("RenameBoard: %v", err)
 	}
@@ -205,5 +206,165 @@ func TestPgStoreListRenameDelete_Integration(t *testing.T) {
 	}
 	if err := store.DeleteBoard(ctx, userID, first.ID); err != board.ErrNotFound {
 		t.Errorf("second delete: err = %v, want ErrNotFound", err)
+	}
+}
+
+// A create with the web's id keeps it; a resend returns the held board
+// unchanged; another owner's id is ErrIDTaken; the nil-edited create's edit
+// times are now.
+func TestPgStoreCreateWithID_Integration(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	owner, other := uuid.New(), uuid.New()
+	id := uuid.New()
+	editedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+
+	b, created, err := store.CreateBoard(ctx, owner, id, "offline", &editedAt)
+	if err != nil || !created {
+		t.Fatalf("CreateBoard: created=%v err=%v", created, err)
+	}
+	if b.ID != id || b.Title != "offline" {
+		t.Errorf("created = %+v, want id %v title offline", b, id)
+	}
+	if !b.TitleEditedAt.Equal(editedAt) || !b.DocEditedAt.Equal(editedAt) {
+		t.Errorf("edit times = %v/%v, want %v", b.TitleEditedAt, b.DocEditedAt, editedAt)
+	}
+	if _, err := store.RenameBoard(ctx, owner, id, "renamed", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	again, created, err := store.CreateBoard(ctx, owner, id, "resent", nil)
+	if err != nil || created {
+		t.Fatalf("resend: created=%v err=%v, want held board", created, err)
+	}
+	if again.Title != "renamed" {
+		t.Errorf("resend title = %q, want the held board unchanged (renamed)", again.Title)
+	}
+
+	if _, _, err := store.CreateBoard(ctx, other, id, "theirs", nil); !errors.Is(err, board.ErrIDTaken) {
+		t.Errorf("other owner: err = %v, want ErrIDTaken", err)
+	}
+	if got, err := store.GetBoard(ctx, owner, id); err != nil || got.Title != "renamed" {
+		t.Errorf("after other owner's create: %+v, %v", got, err)
+	}
+
+	future := time.Now().Add(24 * time.Hour)
+	before := time.Now().Add(-time.Second)
+	capped, _, err := store.CreateBoard(ctx, owner, uuid.New(), "fast clock", &future)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capped.TitleEditedAt.After(time.Now().Add(time.Second)) || capped.TitleEditedAt.Before(before) {
+		t.Errorf("future edit time stored as %v, want capped at now", capped.TitleEditedAt)
+	}
+}
+
+// Many resends of one create race: one creates, the rest get the board.
+func TestPgStoreCreateWithIDConcurrent_Integration(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	owner, id := uuid.New(), uuid.New()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	creates := 0
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, created, err := store.CreateBoard(ctx, owner, id, "race", nil)
+			if err != nil {
+				t.Errorf("CreateBoard: %v", err)
+			}
+			if created {
+				mu.Lock()
+				creates++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if creates != 1 {
+		t.Errorf("creates = %d, want exactly 1", creates)
+	}
+}
+
+// The doc applies only when the save's edit time is at or after the stored
+// one; the snapshot applies whenever the revision matches; a rename that is
+// older than the stored title is dropped; a save or rename to a deleted
+// board is ErrNotFound.
+func TestPgStoreEditTimes_Integration(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	owner := uuid.New()
+	t0 := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	at := func(d time.Duration) *time.Time { v := t0.Add(d); return &v }
+
+	b, _, err := store.CreateBoard(ctx, owner, uuid.New(), "first", at(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":1}`), 2, "laptop", b.Revision, at(10*time.Minute))
+	if err != nil || b.Doc != "laptop" {
+		t.Fatalf("newer save: doc=%q err=%v", b.Doc, err)
+	}
+
+	// The phone's older offline edit: its scene lands, its doc doesn't.
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":2}`), 2, "phone", b.Revision, at(5*time.Minute))
+	if err != nil {
+		t.Fatalf("older save: %v", err)
+	}
+	if b.Doc != "laptop" || string(b.Snapshot) != `{"v": 2}` || b.Revision != 3 {
+		t.Errorf("older save = doc %q snap %s rev %d, want laptop/{\"v\": 2}/3", b.Doc, b.Snapshot, b.Revision)
+	}
+	if !b.DocEditedAt.Equal(t0.Add(10 * time.Minute)) {
+		t.Errorf("doc edit time = %v, want kept at the newer one", b.DocEditedAt)
+	}
+
+	// Equal edit time: the incoming doc wins.
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":3}`), 2, "tie", b.Revision, at(10*time.Minute))
+	if err != nil || b.Doc != "tie" {
+		t.Errorf("tied save: doc=%q err=%v, want tie", b.Doc, err)
+	}
+
+	// No edit time counts as now, so it beats every earlier edit.
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":4}`), 2, "now", b.Revision, nil)
+	if err != nil || b.Doc != "now" {
+		t.Errorf("save without edit time: doc=%q err=%v, want now", b.Doc, err)
+	}
+
+	// A stale revision is still 409, whatever the edit time.
+	if _, err := store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{}`), 2, "x", b.Revision-1, nil); err != board.ErrRevisionConflict {
+		t.Errorf("stale revision: err = %v, want ErrRevisionConflict", err)
+	}
+
+	r, err := store.RenameBoard(ctx, owner, b.ID, "laptop title", at(20*time.Minute))
+	if err != nil || r.Title != "laptop title" {
+		t.Fatalf("newer rename: %q, %v", r.Title, err)
+	}
+	prev := r
+	r, err = store.RenameBoard(ctx, owner, b.ID, "phone title", at(15*time.Minute))
+	if err != nil || r.Title != "laptop title" {
+		t.Errorf("older rename: %q, %v, want laptop title kept", r.Title, err)
+	}
+	if !r.UpdatedAt.Equal(prev.UpdatedAt) || !r.TitleEditedAt.Equal(prev.TitleEditedAt) {
+		t.Errorf("dropped rename touched the board: %v/%v, want %v/%v", r.UpdatedAt, r.TitleEditedAt, prev.UpdatedAt, prev.TitleEditedAt)
+	}
+	r, err = store.RenameBoard(ctx, owner, b.ID, "tie title", at(20*time.Minute))
+	if err != nil || r.Title != "tie title" {
+		t.Errorf("tied rename: %q, %v, want tie title", r.Title, err)
+	}
+
+	if err := store.DeleteBoard(ctx, owner, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{}`), 2, "x", b.Revision, nil); err != board.ErrNotFound {
+		t.Errorf("save to deleted: err = %v, want ErrNotFound", err)
+	}
+	if _, err := store.RenameBoard(ctx, owner, b.ID, "x", at(time.Hour)); err != board.ErrNotFound {
+		t.Errorf("rename of deleted: err = %v, want ErrNotFound", err)
+	}
+	if _, err := store.RenameBoard(ctx, uuid.New(), r.ID, "x", nil); err != board.ErrNotFound {
+		t.Errorf("rename by other owner: err = %v, want ErrNotFound", err)
 	}
 }

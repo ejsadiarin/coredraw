@@ -11,6 +11,12 @@ import (
 )
 
 type Querier interface {
+	// Edit times: a write's device time, now when absent, capped at now:
+	// LEAST(COALESCE(sqlc.narg(edited_at)::timestamptz, now()), now()).
+	// The title and doc apply only when it is at or after their stored edit
+	// time (ADR-0001).
+	// No row means the id is taken; the caller reads it back scoped to the
+	// owner to tell a resend from another owner's board.
 	CreateBoard(ctx context.Context, arg CreateBoardParams) (Board, error)
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (Board, error)
@@ -20,9 +26,13 @@ type Querier interface {
 	// is another account's: a board the owner already has is skipped.
 	PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, error)
 	PartForeignBoards(ctx context.Context, arg PartForeignBoardsParams) ([]uuid.UUID, error)
+	// An imported board's title and doc were last edited when it was last
+	// updated, capped at now.
 	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
 	PartOwnBoards(ctx context.Context, arg PartOwnBoardsParams) ([]uuid.UUID, error)
+	// No row means missing, or a title edited after this one.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (Board, error)
+	// The snapshot is guarded by revision alone; the doc also by its edit time.
 	SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, error)
 }
 

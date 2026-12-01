@@ -62,6 +62,25 @@ Content-Type: application/json
   "revision": 1
 }
 
+### Save board with a preview — a base64 PNG (here 1x1); "" clears it
+
+PUT {{baseUrl}}/api/coredraw/boards/:id
+Authorization: Bearer {{jwt}}
+Content-Type: application/json
+
+{
+  "snapshot": {"store": {"v": 2}},
+  "snapshot_version": 2,
+  "doc": "# payments",
+  "revision": 2,
+  "preview": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+}
+
+### Get a board's preview (404 without one)
+
+GET {{baseUrl}}/api/coredraw/boards/:id/preview
+Authorization: Bearer {{jwt}}
+
 ### Save board — stale revision (expect 409)
 
 PUT {{baseUrl}}/api/coredraw/boards/:id

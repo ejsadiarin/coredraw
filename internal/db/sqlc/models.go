@@ -21,4 +21,6 @@ type Board struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	TitleEditedAt   pgtype.Timestamptz `json:"title_edited_at"`
 	DocEditedAt     pgtype.Timestamptz `json:"doc_edited_at"`
+	Preview         []byte             `json:"preview"`
+	PreviewRevision pgtype.Int8        `json:"preview_revision"`
 }

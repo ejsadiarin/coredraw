@@ -19,7 +19,7 @@ VALUES ($1, $2, $3,
         LEAST(COALESCE($4::timestamptz, now()), now()),
         LEAST(COALESCE($4::timestamptz, now()), now()))
 ON CONFLICT (id) DO NOTHING
-RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
+RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at, preview, preview_revision
 `
 
 type CreateBoardParams struct {
@@ -55,6 +55,8 @@ func (q *Queries) CreateBoard(ctx context.Context, arg CreateBoardParams) (Board
 		&i.UpdatedAt,
 		&i.TitleEditedAt,
 		&i.DocEditedAt,
+		&i.Preview,
+		&i.PreviewRevision,
 	)
 	return i, err
 }
@@ -78,7 +80,7 @@ func (q *Queries) DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64
 }
 
 const getBoard = `-- name: GetBoard :one
-SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
+SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at, preview, preview_revision
 FROM boards
 WHERE id = $1 AND user_id = $2
 `
@@ -103,12 +105,37 @@ func (q *Queries) GetBoard(ctx context.Context, arg GetBoardParams) (Board, erro
 		&i.UpdatedAt,
 		&i.TitleEditedAt,
 		&i.DocEditedAt,
+		&i.Preview,
+		&i.PreviewRevision,
 	)
 	return i, err
 }
 
+const getBoardPreview = `-- name: GetBoardPreview :one
+SELECT preview, preview_revision
+FROM boards
+WHERE id = $1 AND user_id = $2 AND preview IS NOT NULL
+`
+
+type GetBoardPreviewParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+type GetBoardPreviewRow struct {
+	Preview         []byte      `json:"preview"`
+	PreviewRevision pgtype.Int8 `json:"preview_revision"`
+}
+
+func (q *Queries) GetBoardPreview(ctx context.Context, arg GetBoardPreviewParams) (GetBoardPreviewRow, error) {
+	row := q.db.QueryRow(ctx, getBoardPreview, arg.ID, arg.UserID)
+	var i GetBoardPreviewRow
+	err := row.Scan(&i.Preview, &i.PreviewRevision)
+	return i, err
+}
+
 const listBoards = `-- name: ListBoards :many
-SELECT id, title, revision, created_at, updated_at
+SELECT id, title, revision, created_at, updated_at, preview_revision
 FROM boards
 WHERE user_id = $1
 ORDER BY updated_at DESC
@@ -122,11 +149,12 @@ type ListBoardsParams struct {
 }
 
 type ListBoardsRow struct {
-	ID        uuid.UUID          `json:"id"`
-	Title     string             `json:"title"`
-	Revision  int64              `json:"revision"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID              uuid.UUID          `json:"id"`
+	Title           string             `json:"title"`
+	Revision        int64              `json:"revision"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	PreviewRevision pgtype.Int8        `json:"preview_revision"`
 }
 
 func (q *Queries) ListBoards(ctx context.Context, arg ListBoardsParams) ([]ListBoardsRow, error) {
@@ -144,6 +172,7 @@ func (q *Queries) ListBoards(ctx context.Context, arg ListBoardsParams) ([]ListB
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PreviewRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -162,7 +191,7 @@ SET title = $1,
     updated_at = now()
 WHERE id = $3 AND user_id = $4
   AND title_edited_at <= LEAST(COALESCE($2::timestamptz, now()), now())
-RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
+RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at, preview, preview_revision
 `
 
 type RenameBoardParams struct {
@@ -193,6 +222,8 @@ func (q *Queries) RenameBoard(ctx context.Context, arg RenameBoardParams) (Board
 		&i.UpdatedAt,
 		&i.TitleEditedAt,
 		&i.DocEditedAt,
+		&i.Preview,
+		&i.PreviewRevision,
 	)
 	return i, err
 }
@@ -204,10 +235,15 @@ SET snapshot = $1::jsonb,
     doc_md = CASE WHEN LEAST(COALESCE($3::timestamptz, now()), now()) >= doc_edited_at
                   THEN $4 ELSE doc_md END,
     doc_edited_at = GREATEST(doc_edited_at, LEAST(COALESCE($3::timestamptz, now()), now())),
+    preview = CASE WHEN $5::boolean
+                   THEN NULLIF($6::bytea, ''::bytea) ELSE preview END,
+    preview_revision = CASE WHEN NOT $5::boolean THEN preview_revision
+                            WHEN length($6::bytea) = 0 THEN NULL
+                            ELSE revision + 1 END,
     revision = revision + 1,
     updated_at = now()
-WHERE id = $5 AND user_id = $6 AND revision = $7
-RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at
+WHERE id = $7 AND user_id = $8 AND revision = $9
+RETURNING id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at, preview, preview_revision
 `
 
 type SaveBoardParams struct {
@@ -215,18 +251,24 @@ type SaveBoardParams struct {
 	SnapshotVersion int32              `json:"snapshot_version"`
 	EditedAt        pgtype.Timestamptz `json:"edited_at"`
 	DocMd           string             `json:"doc_md"`
+	SetPreview      bool               `json:"set_preview"`
+	Preview         []byte             `json:"preview"`
 	ID              uuid.UUID          `json:"id"`
 	UserID          uuid.UUID          `json:"user_id"`
 	Revision        int64              `json:"revision"`
 }
 
 // The snapshot is guarded by revision alone; the doc also by its edit time.
+// A preview, when set_preview, replaces the stored one under the new
+// revision; an empty one clears it (ADR-0002).
 func (q *Queries) SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, error) {
 	row := q.db.QueryRow(ctx, saveBoard,
 		arg.Snapshot,
 		arg.SnapshotVersion,
 		arg.EditedAt,
 		arg.DocMd,
+		arg.SetPreview,
+		arg.Preview,
 		arg.ID,
 		arg.UserID,
 		arg.Revision,
@@ -244,6 +286,8 @@ func (q *Queries) SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, er
 		&i.UpdatedAt,
 		&i.TitleEditedAt,
 		&i.DocEditedAt,
+		&i.Preview,
+		&i.PreviewRevision,
 	)
 	return i, err
 }

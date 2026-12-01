@@ -40,7 +40,15 @@ func toBoard(m dbgen.Board) board.Board {
 		UpdatedAt:       m.UpdatedAt.Time,
 		TitleEditedAt:   m.TitleEditedAt.Time,
 		DocEditedAt:     m.DocEditedAt.Time,
+		PreviewRevision: revisionOf(m.PreviewRevision),
 	}
+}
+
+func revisionOf(r pgtype.Int8) *int64 {
+	if !r.Valid {
+		return nil
+	}
+	return &r.Int64
 }
 
 // editedAt is NULL when absent; the queries read NULL as now and cap the
@@ -92,6 +100,8 @@ func (s *PgStore) ListBoards(ctx context.Context, userID uuid.UUID, limit, offse
 			Revision:  r.Revision,
 			CreatedAt: r.CreatedAt.Time,
 			UpdatedAt: r.UpdatedAt.Time,
+			// The list carries which preview a board has, not the image.
+			PreviewRevision: revisionOf(r.PreviewRevision),
 		})
 	}
 	return boards, nil
@@ -108,7 +118,14 @@ func (s *PgStore) GetBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID) 
 	return toBoard(row), nil
 }
 
-func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, at *time.Time) (board.Board, error) {
+func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, at *time.Time, preview *[]byte) (board.Board, error) {
+	var png []byte
+	if preview != nil {
+		png = *preview
+		if png == nil {
+			png = []byte{}
+		}
+	}
 	row, err := s.q.SaveBoard(ctx, dbgen.SaveBoardParams{
 		ID:              id,
 		UserID:          userID,
@@ -117,6 +134,8 @@ func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID,
 		DocMd:           doc,
 		Revision:        revision,
 		EditedAt:        editedAt(at),
+		SetPreview:      preview != nil,
+		Preview:         png,
 	})
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -130,6 +149,19 @@ func (s *PgStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID,
 		return board.Board{}, board.ErrRevisionConflict
 	}
 	return toBoard(row), nil
+}
+
+// GetPreview reads a board's preview; a board missing, another user's or
+// without one is ErrNotFound alike.
+func (s *PgStore) GetPreview(ctx context.Context, userID uuid.UUID, id uuid.UUID) ([]byte, int64, error) {
+	row, err := s.q.GetBoardPreview(ctx, dbgen.GetBoardPreviewParams{ID: id, UserID: userID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, board.ErrNotFound
+		}
+		return nil, 0, err
+	}
+	return row.Preview, row.PreviewRevision.Int64, nil
 }
 
 // RenameBoard matches no row when the board is missing or its title was

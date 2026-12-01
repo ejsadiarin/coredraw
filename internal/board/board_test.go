@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,8 @@ type stubStore struct {
 	create func(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, bool, error)
 	list   func(ctx context.Context, userID uuid.UUID, limit, offset int) ([]Board, error)
 	get    func(ctx context.Context, userID uuid.UUID, id uuid.UUID) (Board, error)
-	save   func(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time) (Board, error)
+	save   func(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time, preview *[]byte) (Board, error)
+	prev   func(ctx context.Context, userID uuid.UUID, id uuid.UUID) ([]byte, int64, error)
 	rename func(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, error)
 	del    func(ctx context.Context, userID uuid.UUID, id uuid.UUID) error
 }
@@ -37,8 +39,12 @@ func (s *stubStore) GetBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID
 	return s.get(ctx, userID, id)
 }
 
-func (s *stubStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time) (Board, error) {
-	return s.save(ctx, userID, id, snapshot, version, doc, revision, editedAt)
+func (s *stubStore) SaveBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, editedAt *time.Time, preview *[]byte) (Board, error) {
+	return s.save(ctx, userID, id, snapshot, version, doc, revision, editedAt, preview)
+}
+
+func (s *stubStore) GetPreview(ctx context.Context, userID uuid.UUID, id uuid.UUID) ([]byte, int64, error) {
+	return s.prev(ctx, userID, id)
 }
 
 func (s *stubStore) RenameBoard(ctx context.Context, userID uuid.UUID, id uuid.UUID, title string, editedAt *time.Time) (Board, error) {
@@ -218,7 +224,7 @@ func TestSaveBoardRevisionGuard(t *testing.T) {
 	updated := b
 	updated.Revision = 4
 	store := &stubStore{
-		save: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, _ *time.Time) (Board, error) {
+		save: func(_ context.Context, gotUser uuid.UUID, id uuid.UUID, snapshot []byte, version int32, doc string, revision int64, _ *time.Time, _ *[]byte) (Board, error) {
 			if gotUser != userID || id != b.ID {
 				return Board{}, ErrNotFound
 			}
@@ -275,7 +281,7 @@ func TestSnapshotVersionTwoRoundTripsOpaquely(t *testing.T) {
 			}
 			return stored, nil
 		},
-		save: func(_ context.Context, gotUser, gotID uuid.UUID, snapshot []byte, version int32, doc string, revision int64, _ *time.Time) (Board, error) {
+		save: func(_ context.Context, gotUser, gotID uuid.UUID, snapshot []byte, version int32, doc string, revision int64, _ *time.Time, _ *[]byte) (Board, error) {
 			if gotUser != userID || gotID != id {
 				return Board{}, ErrNotFound
 			}
@@ -487,7 +493,7 @@ func TestSaveAndRenamePassEditedAt(t *testing.T) {
 	editedAt := time.Date(2026, 11, 1, 9, 30, 0, 0, time.FixedZone("PHT", 8*3600))
 	var gotSave, gotRename *time.Time
 	store := &stubStore{
-		save: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ []byte, _ int32, _ string, _ int64, e *time.Time) (Board, error) {
+		save: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ []byte, _ int32, _ string, _ int64, e *time.Time, _ *[]byte) (Board, error) {
 			gotSave = e
 			return Board{ID: id}, nil
 		},
@@ -526,5 +532,101 @@ func TestSaveAndRenamePassEditedAt(t *testing.T) {
 	}
 	if rec := doRequest(t, r, http.MethodPatch, "/"+id.String(), `{"title":"t","edited_at":"soon"}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("bad rename edited_at: status = %d, want 400", rec.Code)
+	}
+}
+
+// A save's preview is a base64 PNG: absent keeps the stored one, empty
+// clears it, and anything not a small PNG is refused before saving
+// (ADR-0002).
+func TestSavePassesPreview(t *testing.T) {
+	userID := uuid.New()
+	id := uuid.New()
+	var got *[]byte
+	calls := 0
+	store := &stubStore{
+		save: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ []byte, _ int32, _ string, _ int64, _ *time.Time, p *[]byte) (Board, error) {
+			calls++
+			got = p
+			return Board{ID: id}, nil
+		},
+	}
+	r := testRouter(store, &userID)
+	png := append([]byte("\x89PNG\r\n\x1a\n"), "pixels"...)
+	put := func(extra string) *httptest.ResponseRecorder {
+		return doRequest(t, r, http.MethodPut, "/"+id.String(),
+			`{"snapshot":{},"snapshot_version":2,"doc":"","revision":1`+extra+`}`)
+	}
+
+	if rec := put(`,"preview":"` + base64.StdEncoding.EncodeToString(png) + `"`); rec.Code != http.StatusOK {
+		t.Fatalf("save with preview: status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got == nil || string(*got) != string(png) {
+		t.Errorf("preview passed = %v, want the PNG", got)
+	}
+
+	put("")
+	if got != nil {
+		t.Errorf("absent preview passed as %q, want nil (keep)", *got)
+	}
+	put(`,"preview":null`)
+	if got != nil {
+		t.Errorf("null preview passed as %q, want nil (keep)", *got)
+	}
+	put(`,"preview":""`)
+	if got == nil || len(*got) != 0 {
+		t.Errorf("empty preview passed as %v, want empty (clear)", got)
+	}
+
+	calls = 0
+	big := append(append([]byte(nil), png...), make([]byte, MaxPreviewBytes)...)
+	for name, body := range map[string]string{
+		"not base64": `,"preview":"%%%"`,
+		"not a PNG":  `,"preview":"` + base64.StdEncoding.EncodeToString([]byte("GIF89a")) + `"`,
+		"too large":  `,"preview":"` + base64.StdEncoding.EncodeToString(big) + `"`,
+	} {
+		if rec := put(body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", name, rec.Code)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("a refused preview saved %d times, want none", calls)
+	}
+}
+
+// GET /{id}/preview serves the PNG; a board missing, another user's or
+// without one is a plain 404.
+func TestGetPreview(t *testing.T) {
+	userID := uuid.New()
+	id := uuid.New()
+	png := []byte("\x89PNG\r\n\x1a\nimage")
+	store := &stubStore{
+		prev: func(_ context.Context, gotUser uuid.UUID, gotID uuid.UUID) ([]byte, int64, error) {
+			if gotUser != userID || gotID != id {
+				return nil, 0, ErrNotFound
+			}
+			return png, 7, nil
+		},
+	}
+	r := testRouter(store, &userID)
+
+	rec := doRequest(t, r, http.MethodGet, "/"+id.String()+"/preview", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+		t.Errorf("Content-Type = %q, want image/png", ct)
+	}
+	if rec.Body.String() != string(png) {
+		t.Errorf("body = %q, want the PNG", rec.Body.String())
+	}
+	if et := rec.Header().Get("ETag"); et != `"7"` {
+		t.Errorf("ETag = %q, want the preview's revision", et)
+	}
+
+	if rec := doRequest(t, r, http.MethodGet, "/"+uuid.New().String()+"/preview", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("missing preview: status = %d, want 404", rec.Code)
+	}
+	if rec := doRequest(t, testRouter(store, nil), http.MethodGet, "/"+id.String()+"/preview", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("no identity: status = %d, want 401", rec.Code)
 	}
 }

@@ -20,11 +20,14 @@ type Querier interface {
 	CreateBoard(ctx context.Context, arg CreateBoardParams) (Board, error)
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (Board, error)
+	GetBoardPreview(ctx context.Context, arg GetBoardPreviewParams) (GetBoardPreviewRow, error)
 	ListBoards(ctx context.Context, arg ListBoardsParams) ([]ListBoardsRow, error)
 	// The draw part of an export (coregateway ADR-0008). Import keeps each
 	// board's id, or gives every board one derived from the owner when the file
 	// is another account's: a board the owner already has is skipped.
-	PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, error)
+	// Previews are left out: an imported board gets one at its next save
+	// (ADR-0002).
+	PartBoards(ctx context.Context, userID uuid.UUID) ([]PartBoardsRow, error)
 	PartForeignBoards(ctx context.Context, arg PartForeignBoardsParams) ([]uuid.UUID, error)
 	// An imported board's title and doc were last edited when it was last
 	// updated, capped at now.
@@ -33,6 +36,8 @@ type Querier interface {
 	// No row means missing, or a title edited after this one.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (Board, error)
 	// The snapshot is guarded by revision alone; the doc also by its edit time.
+	// A preview, when set_preview, replaces the stored one under the new
+	// revision; an empty one clears it (ADR-0002).
 	SaveBoard(ctx context.Context, arg SaveBoardParams) (Board, error)
 }
 

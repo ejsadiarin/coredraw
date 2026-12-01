@@ -134,7 +134,7 @@ func TestPgStoreSaveRevisionGuard_Integration(t *testing.T) {
 	}
 
 	snap := json.RawMessage(`{"store":{"v":2}}`)
-	updated, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# v2", created.Revision, nil)
+	updated, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# v2", created.Revision, nil, nil)
 	if err != nil {
 		t.Fatalf("SaveBoard: %v", err)
 	}
@@ -152,15 +152,15 @@ func TestPgStoreSaveRevisionGuard_Integration(t *testing.T) {
 		t.Errorf("payload not persisted: %s/%s/%d", updated.Snapshot, updated.Doc, updated.SnapshotVersion)
 	}
 
-	if _, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# stale", created.Revision, nil); err != board.ErrRevisionConflict {
+	if _, err := store.SaveBoard(ctx, userID, created.ID, snap, 2, "# stale", created.Revision, nil, nil); err != board.ErrRevisionConflict {
 		t.Errorf("stale save: err = %v, want ErrRevisionConflict", err)
 	}
 
-	if _, err := store.SaveBoard(ctx, userID, uuid.New(), snap, 2, "", 1, nil); err != board.ErrNotFound {
+	if _, err := store.SaveBoard(ctx, userID, uuid.New(), snap, 2, "", 1, nil, nil); err != board.ErrNotFound {
 		t.Errorf("missing save: err = %v, want ErrNotFound", err)
 	}
 
-	if _, err := store.SaveBoard(ctx, uuid.New(), created.ID, snap, 2, "", updated.Revision, nil); err != board.ErrNotFound {
+	if _, err := store.SaveBoard(ctx, uuid.New(), created.ID, snap, 2, "", updated.Revision, nil, nil); err != board.ErrNotFound {
 		t.Errorf("other-user save: err = %v, want ErrNotFound (indistinguishable from missing)", err)
 	}
 }
@@ -304,13 +304,13 @@ func TestPgStoreEditTimes_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":1}`), 2, "laptop", b.Revision, at(10*time.Minute))
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":1}`), 2, "laptop", b.Revision, at(10*time.Minute), nil)
 	if err != nil || b.Doc != "laptop" {
 		t.Fatalf("newer save: doc=%q err=%v", b.Doc, err)
 	}
 
 	// The phone's older offline edit: its scene lands, its doc doesn't.
-	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":2}`), 2, "phone", b.Revision, at(5*time.Minute))
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":2}`), 2, "phone", b.Revision, at(5*time.Minute), nil)
 	if err != nil {
 		t.Fatalf("older save: %v", err)
 	}
@@ -322,19 +322,19 @@ func TestPgStoreEditTimes_Integration(t *testing.T) {
 	}
 
 	// Equal edit time: the incoming doc wins.
-	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":3}`), 2, "tie", b.Revision, at(10*time.Minute))
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":3}`), 2, "tie", b.Revision, at(10*time.Minute), nil)
 	if err != nil || b.Doc != "tie" {
 		t.Errorf("tied save: doc=%q err=%v, want tie", b.Doc, err)
 	}
 
 	// No edit time counts as now, so it beats every earlier edit.
-	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":4}`), 2, "now", b.Revision, nil)
+	b, err = store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{"v":4}`), 2, "now", b.Revision, nil, nil)
 	if err != nil || b.Doc != "now" {
 		t.Errorf("save without edit time: doc=%q err=%v, want now", b.Doc, err)
 	}
 
 	// A stale revision is still 409, whatever the edit time.
-	if _, err := store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{}`), 2, "x", b.Revision-1, nil); err != board.ErrRevisionConflict {
+	if _, err := store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{}`), 2, "x", b.Revision-1, nil, nil); err != board.ErrRevisionConflict {
 		t.Errorf("stale revision: err = %v, want ErrRevisionConflict", err)
 	}
 
@@ -358,7 +358,7 @@ func TestPgStoreEditTimes_Integration(t *testing.T) {
 	if err := store.DeleteBoard(ctx, owner, b.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{}`), 2, "x", b.Revision, nil); err != board.ErrNotFound {
+	if _, err := store.SaveBoard(ctx, owner, b.ID, json.RawMessage(`{}`), 2, "x", b.Revision, nil, nil); err != board.ErrNotFound {
 		t.Errorf("save to deleted: err = %v, want ErrNotFound", err)
 	}
 	if _, err := store.RenameBoard(ctx, owner, b.ID, "x", at(time.Hour)); err != board.ErrNotFound {
@@ -366,5 +366,90 @@ func TestPgStoreEditTimes_Integration(t *testing.T) {
 	}
 	if _, err := store.RenameBoard(ctx, uuid.New(), r.ID, "x", nil); err != board.ErrNotFound {
 		t.Errorf("rename by other owner: err = %v, want ErrNotFound", err)
+	}
+}
+
+// A save may carry a preview: it is stored beside the board under the
+// save's revision, a save without one keeps it, an empty one clears it,
+// and it goes with the board (coredraw ADR-0002).
+func TestPgStorePreview_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("docker-backed integration test")
+	}
+	ctx := context.Background()
+	store := testStore(t)
+	userID := uuid.New()
+	snap := []byte(`{"elements":[]}`)
+
+	b, _, err := store.CreateBoard(ctx, userID, uuid.New(), "sketch", nil)
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	if _, _, err := store.GetPreview(ctx, userID, b.ID); err != board.ErrNotFound {
+		t.Errorf("new board's preview: err = %v, want ErrNotFound", err)
+	}
+	listed, _ := store.ListBoards(ctx, userID, 50, 0)
+	if len(listed) != 1 || listed[0].PreviewRevision != nil {
+		t.Fatalf("new board lists with preview_revision %v, want none", listed[0].PreviewRevision)
+	}
+
+	first := []byte("\x89PNG first")
+	saved, err := store.SaveBoard(ctx, userID, b.ID, snap, 2, "", b.Revision, nil, &first)
+	if err != nil {
+		t.Fatalf("SaveBoard: %v", err)
+	}
+	png, rev, err := store.GetPreview(ctx, userID, b.ID)
+	if err != nil || string(png) != string(first) || rev != saved.Revision {
+		t.Errorf("preview = %q at %d (%v), want %q at %d", png, rev, err, first, saved.Revision)
+	}
+	if saved.PreviewRevision == nil || *saved.PreviewRevision != saved.Revision {
+		t.Errorf("saved preview_revision = %v, want %d", saved.PreviewRevision, saved.Revision)
+	}
+	listed, _ = store.ListBoards(ctx, userID, 50, 0)
+	if listed[0].PreviewRevision == nil || *listed[0].PreviewRevision != saved.Revision {
+		t.Errorf("listed preview_revision = %v, want %d", listed[0].PreviewRevision, saved.Revision)
+	}
+
+	kept, err := store.SaveBoard(ctx, userID, b.ID, snap, 2, "", saved.Revision, nil, nil)
+	if err != nil {
+		t.Fatalf("SaveBoard without preview: %v", err)
+	}
+	if png, rev, _ := store.GetPreview(ctx, userID, b.ID); string(png) != string(first) || rev != saved.Revision {
+		t.Errorf("after a save without one: preview = %q at %d, want the first kept", png, rev)
+	}
+
+	second := []byte("\x89PNG second")
+	replaced, err := store.SaveBoard(ctx, userID, b.ID, snap, 2, "", kept.Revision, nil, &second)
+	if err != nil {
+		t.Fatalf("SaveBoard: %v", err)
+	}
+	if png, rev, _ := store.GetPreview(ctx, userID, b.ID); string(png) != string(second) || rev != replaced.Revision {
+		t.Errorf("replaced preview = %q at %d, want %q at %d", png, rev, second, replaced.Revision)
+	}
+
+	if _, _, err := store.GetPreview(ctx, uuid.New(), b.ID); err != board.ErrNotFound {
+		t.Errorf("another user's read: err = %v, want ErrNotFound", err)
+	}
+
+	empty := []byte{}
+	cleared, err := store.SaveBoard(ctx, userID, b.ID, snap, 2, "", replaced.Revision, nil, &empty)
+	if err != nil {
+		t.Fatalf("SaveBoard clearing: %v", err)
+	}
+	if cleared.PreviewRevision != nil {
+		t.Errorf("cleared preview_revision = %v, want none", cleared.PreviewRevision)
+	}
+	if _, _, err := store.GetPreview(ctx, userID, b.ID); err != board.ErrNotFound {
+		t.Errorf("cleared preview: err = %v, want ErrNotFound", err)
+	}
+
+	if _, err := store.SaveBoard(ctx, userID, b.ID, snap, 2, "", cleared.Revision, nil, &first); err != nil {
+		t.Fatalf("SaveBoard: %v", err)
+	}
+	if err := store.DeleteBoard(ctx, userID, b.ID); err != nil {
+		t.Fatalf("DeleteBoard: %v", err)
+	}
+	if _, _, err := store.GetPreview(ctx, userID, b.ID); err != board.ErrNotFound {
+		t.Errorf("deleted board's preview: err = %v, want ErrNotFound", err)
 	}
 }

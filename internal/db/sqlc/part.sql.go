@@ -14,33 +14,42 @@ import (
 
 const partBoards = `-- name: PartBoards :many
 
-SELECT id, user_id, title, snapshot, snapshot_version, doc_md, revision, created_at, updated_at, title_edited_at, doc_edited_at FROM boards WHERE user_id = $1 ORDER BY created_at, id
+SELECT id, title, snapshot, snapshot_version, doc_md, created_at, updated_at
+FROM boards WHERE user_id = $1 ORDER BY created_at, id
 `
+
+type PartBoardsRow struct {
+	ID              uuid.UUID          `json:"id"`
+	Title           string             `json:"title"`
+	Snapshot        []byte             `json:"snapshot"`
+	SnapshotVersion int32              `json:"snapshot_version"`
+	DocMd           string             `json:"doc_md"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
 
 // The draw part of an export (coregateway ADR-0008). Import keeps each
 // board's id, or gives every board one derived from the owner when the file
 // is another account's: a board the owner already has is skipped.
-func (q *Queries) PartBoards(ctx context.Context, userID uuid.UUID) ([]Board, error) {
+// Previews are left out: an imported board gets one at its next save
+// (ADR-0002).
+func (q *Queries) PartBoards(ctx context.Context, userID uuid.UUID) ([]PartBoardsRow, error) {
 	rows, err := q.db.Query(ctx, partBoards, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Board{}
+	items := []PartBoardsRow{}
 	for rows.Next() {
-		var i Board
+		var i PartBoardsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.UserID,
 			&i.Title,
 			&i.Snapshot,
 			&i.SnapshotVersion,
 			&i.DocMd,
-			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.TitleEditedAt,
-			&i.DocEditedAt,
 		); err != nil {
 			return nil, err
 		}

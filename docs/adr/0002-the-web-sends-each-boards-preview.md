@@ -1,0 +1,12 @@
+# The web sends each board's preview with its saves
+
+The web's Boards page shows a small preview of each board's drawing (coregateway#114). The board list carries no elements, and loading every board to draw them would make the list as heavy as opening each one.
+
+1. **The web renders the preview and sends it with the save.** Each save may carry `preview`: a PNG of the drawing, at most 256 KiB, in base64. The web renders it at send time from the scene it is saving, so a save from the Outbox queue, and a merge saved after a 409 (ADR-0001), carry a preview of what coredraw then holds. Absent or null keeps the stored preview; an empty string clears it (a board with nothing drawn). A preview that is not a PNG, or is larger, is **400** and nothing is saved. The web keeps its previews far smaller (48 KiB, so a device can keep many offline), and sends an empty one for a drawing it can't render that small: the card shows its placeholder rather than an older drawing.
+2. **coredraw keeps one preview per board, beside it.** It is stored on the board's row under the revision of the save that brought it (`preview_revision`), replaced by the next save that carries one, and deleted with the board.
+3. **The list says which preview a board has; a companion read serves it.** List summaries (and a board read) carry `preview_revision`, null when there is none. `GET /boards/{id}/preview` serves the PNG, tagged with that revision; a board missing, another owner's or without a preview is a plain **404**. The web reads previews only for cards it shows, and keeps each by board and revision, so a new revision is read once and an unchanged one never again.
+4. **The preview is drawn in light.** Dark themes show it through the canvas's own ink filter, so it matches the editor in both themes and one image serves both.
+
+**Considered options**: coredraw rendering the preview from the saved scene (rejected: coredraw would need a headless renderer that understands Excalidraw's elements, fonts and icons, which ADR-0001 keeps out of it; and its drawing would drift from the editor's); inlining the preview in each list summary (rejected: fifty boards' images would make every list read, and the device's last-seen copy of it, hundreds of kilobytes).
+
+**Consequences**: one migration adds `preview` and `preview_revision`. Boards saved before have no preview until their next save, and list as before. Exports leave previews out (coregateway ADR-0008): an imported board has none until it is next saved.

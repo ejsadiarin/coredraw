@@ -3,7 +3,10 @@
 -- is another account's: a board the owner already has is skipped.
 
 -- name: PartBoards :many
-SELECT * FROM boards WHERE user_id = $1 ORDER BY created_at, id;
+-- Previews are left out: an imported board gets one at its next save
+-- (ADR-0002).
+SELECT id, title, snapshot, snapshot_version, doc_md, created_at, updated_at
+FROM boards WHERE user_id = $1 ORDER BY created_at, id;
 
 -- name: PartForeignBoards :many
 SELECT id FROM boards WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND user_id <> sqlc.arg(user_id)::uuid;

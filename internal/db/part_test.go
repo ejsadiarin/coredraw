@@ -32,7 +32,7 @@ func TestPartStoreRoundTrip_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SaveBoard(ctx, source, b.ID, json.RawMessage(`{"store":{"shape":1}}`), 2, "# notes", b.Revision, nil); err != nil {
+	if _, err := store.SaveBoard(ctx, source, b.ID, json.RawMessage(`{"store":{"shape":1}}`), 2, "# notes", b.Revision, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := s.Export(ctx, source)

@@ -70,6 +70,7 @@ Every `/api/coredraw` route needs a gateway-minted internal token (audience
 | GET | `/api/coredraw/boards` | List your boards |
 | POST | `/api/coredraw/boards` | Create a board |
 | GET | `/api/coredraw/boards/{id}` | Read a board |
+| GET | `/api/coredraw/boards/{id}/preview` | A board's preview (PNG) |
 | PUT | `/api/coredraw/boards/{id}` | Save a board's contents |
 | PATCH | `/api/coredraw/boards/{id}` | Rename a board |
 | DELETE | `/api/coredraw/boards/{id}` | Delete a board |
@@ -80,6 +81,12 @@ may carry `edited_at` (RFC 3339, capped at now, absent means now): the title
 and doc each apply only when it is at or after their stored edit time; the
 snapshot is guarded by `revision` alone (409 when stale). See
 [ADR-0001](docs/adr/0001-offline-saves-merge-per-element.md).
+
+A save may also carry `preview`, the drawing as a base64 PNG of at most
+256 KiB: absent keeps the board's preview, empty clears it. The list and a
+board read carry `preview_revision` (null with no preview), and
+`/boards/{id}/preview` serves it. See
+[ADR-0002](docs/adr/0002-the-web-sends-each-boards-preview.md).
 
 Example requests: `coredraw-api.http`.
 

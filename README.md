@@ -2,7 +2,7 @@
 
 Whiteboards for the Core dashboard, served as a downstream service behind
 [coregateway](https://github.com/ejsadiarin/coregateway/blob/main/README.md).
-The dashboard's **Draw** section (`web/` in coregateway) is its UI. Each
+The dashboard's **Draw** section (`web/` in coregateway) is its UI; decisions: `docs/adr/`. Each
 board belongs to one user and is saved whole, as a snapshot.
 
 ## Quick start
@@ -19,7 +19,6 @@ this in `.env`:
 ```sh
 DATABASE_URL=postgresql://coredraw_role:cdpw@localhost:25432/coredb?sslmode=disable
 MIGRATION_URL=postgresql://neondb_owner:owner@localhost:25432/coredb?sslmode=disable&options=-c%20search_path%3Dcoredraw
-ENV=development
 PORT=16971
 JWT_ISSUER=https://gateway.internal
 JWT_AUDIENCE=coredraw
@@ -36,9 +35,9 @@ container.
 
 ## Production prerequisites
 
-- **Database:** the `coredraw` schema and `coredraw_role` in Neon's `coredb`.
-  With `MIGRATION_URL` (direct host, `neondb_owner`) and `DATABASE_URL`
-  (pooled host, `coredraw_role`, any password) in `.env`, run:
+- **Database:** the `coredraw` schema and `coredraw_role`. With `MIGRATION_URL`
+  (as the owner) and `DATABASE_URL` (as `coredraw_role`, any password) in
+  `.env` (see below), run:
 
   ```sh
   make db-setup
@@ -56,17 +55,43 @@ container.
 - **One image:** `Dockerfile.coredraw-api`. Run `make migrate-up` before
   deploying a new image; nothing migrates at start.
 
+The database is Postgres 18, in coregateway's own stack (`coredb`, port 5433;
+on Neon until 2026-11-30, which is where the owner role's name,
+`neondb_owner`, comes from). In `.env`:
+
+```sh
+DATABASE_URL=postgresql://coredraw_role:<password>@coredb:5433/coredb?sslmode=disable
+MIGRATION_URL=postgresql://neondb_owner:<password>@coredb:5433/coredb?options=-c%20search_path%3Dcoredraw&sslmode=disable
+```
+
+`coredb` resolves inside the Compose network, and on the host with
+`127.0.0.1 coredb` in `/etc/hosts`. On k3s, `DATABASE_URL` goes through the
+pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/homelab-k3s.md) section 15.2.
+
 No other accounts are needed. For the whole stack's database setup, see
-coregateway's [Setting up Neon](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-neon).
+coregateway's [Setting up the database](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-the-database). To
+deploy it on k3s: [the k3s guide](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/homelab-k3s.md) section 15.
+
+## Environment variables
+
+| Variable | Default | What |
+|---|---|---|
+| `DATABASE_URL` | (required) | Runtime connection, as `coredraw_role` |
+| `MIGRATION_URL` | (required to migrate) | Migrations and `db-setup` only, as the owner |
+| `PORT` | `6971` | |
+| `JWT_JWKS_URL` | `https://gateway.internal/.well-known/jwks.json` | The gateway's signing keys; on Compose `http://coregateway-api:8080/.well-known/jwks.json` |
+| `JWT_ISSUER` | `https://gateway.internal` | Must match the gateway's |
+| `JWT_AUDIENCE` | `coredraw` | |
 
 ## API
 
 Every `/api/coredraw` route needs a gateway-minted internal token (audience
-`coredraw`), and only sees the caller's own boards.
+`coredraw`), and only sees the caller's own boards. The one exception is the
+gateway's targeted read, which lets an admin read another user's.
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/health` | Liveness, no token |
+| GET | `/health` | Liveness and connection pool counts, no token; never queries the database |
 | GET | `/api/coredraw/boards` | List your boards |
 | POST | `/api/coredraw/boards` | Create a board |
 | GET | `/api/coredraw/boards/{id}` | Read a board |
@@ -74,6 +99,8 @@ Every `/api/coredraw` route needs a gateway-minted internal token (audience
 | PUT | `/api/coredraw/boards/{id}` | Save a board's contents |
 | PATCH | `/api/coredraw/boards/{id}` | Rename a board |
 | DELETE | `/api/coredraw/boards/{id}` | Delete a board |
+| GET | `/api/coredraw/export` | The draw part of a coregateway export (`schemas/draw.v1.json`) |
+| POST | `/api/coredraw/import` | Import a draw part, at most 25 MB; `?dry_run=true` only reports. Your own file keeps its ids, another account's is copied under ids derived for you; the demo account can't import |
 
 A create may carry the web's `id` (a UUID): resending one you hold returns
 that board (200), and another user's is a plain 409. A create, save or rename
@@ -106,4 +133,5 @@ integration tests.
 | `make migrate-up` / `migrate-down` / `migrate-status` | Migrations against `MIGRATION_URL` |
 | `make migrate-create` | New migration |
 | `make sqlc` | Regenerate after editing SQL in `internal/db/queries/` |
+| `make sqlc-check` | Fail when the generated code is stale |
 | `make docker-build` | Build the image |

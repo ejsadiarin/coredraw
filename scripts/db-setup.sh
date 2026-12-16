@@ -25,9 +25,8 @@ DB=$(grep -m1 '^DATABASE_URL=' .env | cut -d= -f2-)
 
 role_exists=$(psql "$MURL" -X -A -t -v ON_ERROR_STOP=1 -c "select count(*) from pg_roles where rolname = 'coredraw_role';")
 
-# Neon rejects weak passwords (including bootstrap.sql's REPLACE_ME) when a
-# role is created, so create coredraw_role here with a generated password
-# before bootstrap.sql runs; its CREATE ROLE is then skipped.
+# bootstrap.sql's password is the placeholder REPLACE_ME, so create
+# coredraw_role here with a generated one before bootstrap.sql runs; its CREATE ROLE is then skipped.
 if $rotate || [[ "$role_exists" == "0" || "$DB" == *"coredraw_role:REPLACE_ME@"* ]]; then
   echo "==> setting coredraw_role password"
   PW=$(openssl rand -base64 36 | tr '+/' '-_' | tr -d '=\n')

@@ -27,7 +27,7 @@ db-setup:
 db-rotate-password:
 	./scripts/db-setup.sh --rotate
 
-# Migrations run against MIGRATION_URL (owner, direct host,
+# Migrations run against MIGRATION_URL (owner, no pooler,
 # options=-c search_path=coredraw). Run `make db-setup` once first.
 # Needs the goose CLI: go install github.com/pressly/goose/v3/cmd/goose@latest
 migrate-up:

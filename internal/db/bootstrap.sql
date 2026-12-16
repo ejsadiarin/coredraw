@@ -3,13 +3,13 @@
 -- ==============================================================================
 --
 -- Creates the coredraw schema, the runtime role, and its grants. Run ONCE per
--- environment as neondb_owner over the DIRECT (non-pooler) endpoint, before
+-- environment as neondb_owner, straight to Postgres (no pooler), before
 -- the first `make migrate-up` (or just run `make db-setup`, which does both):
 --
 --   psql "$MIGRATION_URL" -f internal/db/bootstrap.sql
 --
--- Neon rejects the REPLACE_ME placeholder below as an insecure password, so
--- create coredraw_role with a real password first. `make db-setup` does that.
+-- REPLACE_ME below is a placeholder, not a password to keep, so create
+-- coredraw_role with a real one first. `make db-setup` does that.
 --
 -- Roles are cluster-level and must exist before migrations run as the owner,
 -- so they live here rather than in the goose chain (same split as the

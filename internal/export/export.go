@@ -175,7 +175,7 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 	data, err := h.Store.Export(r.Context(), owner)
 	if err != nil {
 		slog.Error("export: failed", "error", err, "user_id", owner)
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't export your boards")
+		helper.RespondServerError(w, err, "couldn't export your boards")
 		return
 	}
 	now := h.now()
@@ -218,7 +218,7 @@ func (h *Handler) importPart(w http.ResponseWriter, r *http.Request) {
 		var c Count
 		if c, problems, err = h.Store.Import(r.Context(), owner, data.Boards, dryRun); err != nil {
 			slog.Error("import: failed", "error", err, "user_id", owner)
-			helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't import your boards")
+			helper.RespondServerError(w, err, "couldn't import your boards")
 			return
 		}
 		res.Counts["boards"] = &c

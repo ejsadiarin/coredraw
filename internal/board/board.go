@@ -138,7 +138,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	boards, err := h.Store.ListBoards(r.Context(), userID, limit, offset)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list boards")
+		helper.RespondServerError(w, err, "failed to list boards")
 		return
 	}
 	summaries := make([]BoardSummary, 0, len(boards))
@@ -185,7 +185,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusConflict, "id already in use")
 			return
 		}
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to create board")
+		helper.RespondServerError(w, err, "failed to create board")
 		return
 	}
 	status := http.StatusCreated
@@ -210,7 +210,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusNotFound, "board not found")
 			return
 		}
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch board")
+		helper.RespondServerError(w, err, "failed to fetch board")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, b)
@@ -233,7 +233,7 @@ func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusNotFound, "preview not found")
 			return
 		}
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch preview")
+		helper.RespondServerError(w, err, "failed to fetch preview")
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
@@ -294,7 +294,7 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrRevisionConflict):
 			helper.RespondErrorJSON(w, http.StatusConflict, "stale revision: refresh and retry")
 		default:
-			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to save board")
+			helper.RespondServerError(w, err, "failed to save board")
 		}
 		return
 	}
@@ -330,7 +330,7 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusNotFound, "board not found")
 			return
 		}
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to rename board")
+		helper.RespondServerError(w, err, "failed to rename board")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, b)
@@ -350,7 +350,7 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusNotFound, "board not found")
 			return
 		}
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to delete board")
+		helper.RespondServerError(w, err, "failed to delete board")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

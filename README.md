@@ -53,7 +53,8 @@ container.
 - **`.env`:** copy `.env.example`. `JWT_AUDIENCE` is `coredraw` alone, never
   the gateway's comma-separated list.
 - **One image:** `Dockerfile.coredraw-api`. Run `make migrate-up` before
-  deploying a new image; nothing migrates at start.
+  deploying a new image; nothing migrates at start, and an image whose newest
+  migration has not run exits and says which.
 - **Stopping:** on SIGTERM it takes no new requests and lets those under way
   finish, for up to 20 seconds.
 

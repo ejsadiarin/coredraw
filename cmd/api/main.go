@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ejsadiarin/coredraw/internal/auth"
+	"github.com/ejsadiarin/coredraw/internal/db"
 	dbgen "github.com/ejsadiarin/coredraw/internal/db/sqlc"
 	"github.com/ejsadiarin/coredraw/internal/server"
 )
@@ -41,6 +42,10 @@ func buildPool(ctx context.Context, databaseURL string) *pgxpool.Pool {
 	if err := pool.Ping(pingCtx); err != nil {
 		slog.Error("failed to ping database", "error", err)
 		panic("coredraw: failed to ping database")
+	}
+	if err := db.CheckVersion(pingCtx, pool); err != nil {
+		slog.Error("not starting", "error", err)
+		os.Exit(1)
 	}
 	return pool
 }

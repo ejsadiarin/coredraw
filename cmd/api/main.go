@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,7 +46,10 @@ func buildPool(ctx context.Context, databaseURL string) *pgxpool.Pool {
 }
 
 func main() {
-	ctx := context.Background()
+	// Ends on SIGTERM (a rollout) or Ctrl+C; a second Ctrl+C then kills at once.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop)
 	port := getenv("PORT", "6971")
 
 	pool := buildPool(ctx, os.Getenv("DATABASE_URL"))
@@ -63,8 +68,9 @@ func main() {
 
 	srv := server.New(port, pool, queries, verifier)
 	slog.Info("coredraw-api listening", "port", port)
-	if err := http.ListenAndServe(":"+port, srv.Routes()); err != nil {
+	if err := server.Serve(ctx, &http.Server{Addr: ":" + port, Handler: srv.Routes()}, server.ShutdownGrace); err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
+	slog.Info("graceful shutdown complete")
 }

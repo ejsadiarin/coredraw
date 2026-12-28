@@ -54,6 +54,8 @@ container.
   the gateway's comma-separated list.
 - **One image:** `Dockerfile.coredraw-api`. Run `make migrate-up` before
   deploying a new image; nothing migrates at start.
+- **Stopping:** on SIGTERM it takes no new requests and lets those under way
+  finish, for up to 20 seconds.
 
 The database is Postgres 18, in coregateway's own stack (`coredb`, port 5433;
 on Neon until 2026-11-30, which is where the owner role's name,

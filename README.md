@@ -103,6 +103,7 @@ gateway's targeted read, which lets an admin read another user's.
 | PATCH | `/api/coredraw/boards/{id}` | Rename a board |
 | DELETE | `/api/coredraw/boards/{id}` | Delete a board |
 | GET | `/api/coredraw/export` | The draw part of a coregateway export (`schemas/draw.v1.json`) |
+| DELETE | `/api/coredraw/owner` | Delete everything of the token's user: only the gateway can call it, for a user whose deletion is due, and it is safe to repeat (coregateway ADR-0011). A new table with a user column joins the list in `internal/erase/erase.go` |
 | POST | `/api/coredraw/import` | Import a draw part, at most 25 MB; `?dry_run=true` only reports. Your own file keeps its ids, another account's is copied under ids derived for you; the demo account can't import |
 
 A create may carry the web's `id` (a UUID): resending one you hold returns

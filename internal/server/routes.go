@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	"github.com/ejsadiarin/coredraw/internal/erase"
 	"github.com/ejsadiarin/coredraw/internal/helper"
 )
 
@@ -27,6 +28,8 @@ func (s *Server) Routes() chi.Router {
 		r.Use(s.Verifier.Middleware)
 		r.Route("/boards", s.Boards.Mount)
 		s.Export.Mount(r)
+		// A deleted user's data; the gateway only (coregateway#279).
+		r.Method(http.MethodDelete, "/owner", &erase.Handler{Pool: s.Pool})
 	})
 
 	return r

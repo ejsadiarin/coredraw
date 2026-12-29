@@ -73,7 +73,8 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 
 No other accounts are needed. For the whole stack's database setup, see
 coregateway's [Setting up the database](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-the-database). To
-deploy it on k3s: [the k3s guide](https://github.com/ejsadiarin/core-infra/blob/main/docs/homelab-k3s.md) section 15.
+deploy a change to production, on k3s: [coregateway's runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md)
+(`scripts/deploy.sh "<why>" coredraw`, from that repository).
 
 ## Environment variables
 
